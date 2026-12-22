@@ -36,7 +36,8 @@ description: Run end-to-end tests on a real iPhone or Android phone connected to
 Rules:
 
 - `farm run` erases the app's data on the phone. Never add a production app to `allowedApps`.
-- Never add consent for Wi-Fi without asking, see below.
+- Never add consent for Wi-Fi without asking, see below. If a `farm` command asks about Wi-Fi in a
+  terminal, do not answer it yourself, even if your shell lets you.
 - These commands reach the phone through `devicectl` and `adb`, which a command sandbox usually blocks. Ask
   the user for permission to run them outside the sandbox.
 - Do not run `maestro-runner`, `xcodebuild test`, `adb` or similar directly on the phone. That would skip

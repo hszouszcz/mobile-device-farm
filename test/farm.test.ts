@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { FakeMac, NETWORK, UDID, until } from './fakes.js'
 
@@ -312,6 +314,22 @@ describe('wifi consent', { concurrency: true }, () => {
         assert.deepEqual(stored(mac), networks)
       }),
     )
+  })
+})
+
+describe('skill', () => {
+  it('prints the instructions and links them for every agent, without replacing a folder', async () => {
+    const mac = new FakeMac()
+    assert.match((await mac.farm(['skill'])).stdout, /^---\nname: mobile-device-farm/)
+    const env = { HOME: mac.root }
+    for (let again = 0; again < 2; again++) assert.equal((await mac.farm(['skill', 'install'], env)).code, 0)
+    for (const dir of ['.agents', '.claude']) {
+      assert.ok(mac.lines(`${dir}/skills/mobile-device-farm/SKILL.md`).length > 0)
+    }
+    mkdirSync(join(mac.root, 'own', 'mobile-device-farm'), { recursive: true })
+    const taken = await mac.farm(['skill', 'install', '--dir', join(mac.root, 'own')])
+    assert.equal(taken.code, 2)
+    assert.match(taken.stderr, /not a link/)
   })
 })
 

@@ -8,6 +8,7 @@ import { findDevices, PLATFORMS, type Platform } from './device.js'
 import { isBusy, readHolder } from './lock.js'
 import { currentNetwork } from './network.js'
 import { exec, run, type Result } from './run.js'
+import { installSkill, skillText } from './skill.js'
 
 const USAGE = `Runs end-to-end tests on real phones, one run at a time per phone.
 
@@ -19,6 +20,7 @@ Usage:
   farm wifi    [--json]
   farm wifi    allow  [--network <id>] [--name <label>]
   farm wifi    forbid [--network <id>]
+  farm skill   [install [--dir <skills folder>]]
 
 Options:
   --device <name|udid>   required when several phones match
@@ -40,6 +42,9 @@ given, e.g. to an agent. "wifi forbid" forgets all networks, or the one given.
 "exec" passes the phone to the command in DEVICE_FARM_UDID, DEVICE_FARM_NAME,
 DEVICE_FARM_PLATFORM (ios, android) and DEVICE_FARM_CONNECTION (cable, wifi);
 for Android also in ANDROID_SERIAL, which adb reads.
+
+"skill" prints the instructions for coding agents. "skill install" links them into
+~/.agents/skills (Codex, Gemini CLI, Copilot and others) and ~/.claude/skills.
 
 Exit codes: 2 bad request, 3 phone not usable, 75 phone still busy, 124 tests took
 too long, otherwise the exit code of the test tool. --json tells them apart.`
@@ -73,6 +78,7 @@ function parse(args: string[]) {
       options: {
         app: { type: 'string' },
         device: { type: 'string' },
+        dir: { type: 'string' },
         env: { type: 'string', multiple: true, default: [] },
         help: { type: 'boolean', short: 'h', default: false },
         json: { type: 'boolean', default: false },
@@ -214,6 +220,12 @@ async function main(argv: string[]): Promise<number> {
     }
     case 'wifi':
       return wifi(rest[0], values)
+    case 'skill': {
+      if (rest[0] === undefined) process.stdout.write(skillText())
+      else if (rest[0] === 'install') for (const link of installSkill(values.dir)) console.log(`Installed ${link}`)
+      else throw new FarmError(EXIT.usage, 'use "farm skill" or "farm skill install"')
+      return 0
+    }
     case 'exec':
       return printResult(await exec({ ...common, command: rest }), values.json)
     default:

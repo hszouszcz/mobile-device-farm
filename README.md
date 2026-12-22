@@ -43,12 +43,20 @@ farm exec -- ./my-tests.sh
 
 ## Teach your agents
 
-The package contains a [skill](skills/mobile-device-farm/SKILL.md) that tells agents when and how to use
-the farm. To give it to Claude Code in every project, link it from the global installation:
+The farm is a command line tool, so any agent that can run shell commands can use it. The package
+contains a [skill](skills/mobile-device-farm/SKILL.md) that tells agents when and how:
 
 ```bash
-mkdir -p ~/.claude/skills
-ln -s "$(npm root -g)/mobile-device-farm/skills/mobile-device-farm" ~/.claude/skills/mobile-device-farm
+farm skill install
+```
+
+This links it into `~/.agents/skills`, which Codex, Gemini CLI and GitHub Copilot read, and into
+`~/.claude/skills` for Claude Code. Use `--dir` for another skills folder.
+
+For an agent without skills, add this to the instructions it reads, such as `AGENTS.md`:
+
+```markdown
+To test on a real phone, run `farm skill` and follow the instructions it prints.
 ```
 
 ## Prepare your project
