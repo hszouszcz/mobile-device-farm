@@ -16,9 +16,14 @@ Needs macOS and Node 20.12 or newer, plus Xcode for iPhones, and `adb` and `aapt
 SDK for Android phones.
 
 ```bash
-npm install -g mobile-device-farm
+git clone https://github.com/hszouszcz/mobile-device-farm.git
+cd mobile-device-farm
+npm install
+npm link   # puts "farm" on PATH
 npm install -g --ignore-scripts maestro-runner@1.1.31
 ```
+
+Keep the folder: `farm` runs from it. To update, run `git pull && npm install` there.
 
 Then prepare the phone ([iPhone](docs/prepare-iphone.md), [Android](docs/prepare-android.md)) and
 check it with `farm doctor`.
@@ -98,9 +103,7 @@ Implement `Tool` from [src/tools/tool.ts](src/tools/tool.ts) and list it in
 ## Develop
 
 ```bash
-npm install
 npm test
-npm link   # puts this checkout's "farm" on PATH
 ```
 
 The tests use a fake phone and fake tools. They need `ps`, which some command sandboxes block.
