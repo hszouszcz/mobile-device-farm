@@ -1,0 +1,29 @@
+{
+  "name": "device-farm",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Lets coding agents run end-to-end tests on real phones, one at a time.",
+  "type": "module",
+  "bin": {
+    "farm": "dist/src/cli.js"
+  },
+  "files": [
+    "dist/src",
+    "docs"
+  ],
+  "engines": {
+    "node": ">=20.12"
+  },
+  "os": [
+    "darwin"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "test": "tsc && node --test --test-timeout=30000 dist/test/*.test.js",
+    "prepare": "tsc"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "typescript": "^7.1.2"
+  }
+}
