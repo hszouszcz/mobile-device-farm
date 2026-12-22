@@ -2,17 +2,9 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Config } from './config.js'
+import type { Device, LockState } from './device.js'
 import { EXIT, FarmError } from './errors.js'
 import { capture } from './process.js'
-
-export interface Device {
-  udid: string
-  name: string
-  model: string
-  osVersion: string
-  connection: 'cable' | 'wifi' | 'none'
-  developerMode: boolean
-}
 
 interface ListedDevice {
   connectionProperties?: { pairingState?: string; transportType?: string }
@@ -35,7 +27,7 @@ async function devicectl<T>(args: string[]): Promise<T | undefined> {
 }
 
 /** Physical iPhones and iPads that are paired with this Mac, reachable or not. */
-export async function listDevices(config: Config): Promise<Device[]> {
+export async function listIosDevices(config: Config): Promise<Device[]> {
   const result = await devicectl<{ devices: ListedDevice[] }>(['list', 'devices'])
   if (!result) {
     throw new FarmError(
@@ -49,36 +41,27 @@ export async function listDevices(config: Config): Promise<Device[]> {
     if (connectionProperties?.pairingState !== 'paired') return []
     const transport = connectionProperties.transportType
     return {
+      platform: 'ios',
       udid,
+      address: udid,
       name: config.devices[udid]?.name ?? deviceProperties?.name ?? udid,
       model: marketingName ?? 'unknown',
       osVersion: deviceProperties?.osVersionNumber ?? 'unknown',
       connection: transport === 'wired' ? 'cable' : transport === 'localNetwork' ? 'wifi' : 'none',
       developerMode: deviceProperties?.developerModeStatus === 'enabled',
+      authorized: true,
     } satisfies Device
   })
 }
 
-export function selectDevice(devices: Device[], wanted?: string): Device {
-  const matching = wanted ? devices.filter((d) => d.udid === wanted || d.name === wanted) : devices
-  if (matching.length === 1) return matching[0]!
-  if (matching.length === 0) {
-    throw new FarmError(EXIT.device, wanted ? `no paired device "${wanted}"` : 'no paired iPhone found')
-  }
-  const names = matching.map((d) => `${d.name} (${d.udid})`).join(', ')
-  throw new FarmError(EXIT.usage, `several devices match, choose one with --device: ${names}`)
-}
-
-export type LockState = 'unlocked' | 'locked' | 'unreachable'
-
-export async function lockState(udid: string): Promise<LockState> {
+export async function iosLockState(udid: string): Promise<LockState> {
   const state = await devicectl<{ passcodeRequired?: boolean }>(['device', 'info', 'lockState', '--device', udid])
   if (typeof state?.passcodeRequired !== 'boolean') return 'unreachable'
   return state.passcodeRequired ? 'locked' : 'unlocked'
 }
 
 /** Ends the processes on the device whose executable path contains `name`. Returns their number. */
-export async function killOnDevice(udid: string, name: string): Promise<number> {
+export async function killOnIos(udid: string, name: string): Promise<number> {
   const result = await devicectl<{ runningProcesses: { executable?: string; processIdentifier: number }[] }>([
     'device',
     'info',

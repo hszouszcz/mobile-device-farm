@@ -1,15 +1,19 @@
 import { existsSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { adbEnv, clearAndroidApp } from './android.js'
 import { inspectApp } from './app.js'
-import { configPath, loadConfig } from './config.js'
+import { allowNetwork, isNetworkAllowed, loadConfig } from './config.js'
+import { askAboutWifi, canAsk, describeNetwork } from './consent.js'
 import { EXIT, FarmError } from './errors.js'
-import { killOnDevice, listDevices, lockState, selectDevice, type Device } from './ios.js'
+import { findDevices, lockState, selectDevice, stopOnDevice, type Device, type Platform } from './device.js'
 import { DeviceLock } from './lock.js'
+import { currentNetwork } from './network.js'
 import { runTool, type ToolRun } from './process.js'
 import { findTool } from './tools/index.js'
 
 export interface CommonOptions {
   device?: string
+  platform?: Platform
   queueTimeout: number
   runTimeout: number
   /** Where the tool's output and progress messages go. */
@@ -34,28 +38,33 @@ const seconds = (since: number) => Math.round((Date.now() - since) / 1000)
 async function withDevice(
   options: CommonOptions,
   command: string,
-  check: (device: Device) => void,
+  check: (device: Device) => void | Promise<void>,
   job: (device: Device, onStart: (pid: number) => Promise<void>) => Promise<ToolRun>,
 ): Promise<{ device: Device; run: ToolRun; queuedSeconds: number; runSeconds: number }> {
   const config = loadConfig()
-  const { udid, name } = selectDevice(await listDevices(config), options.device)
+  const { udid, name, platform } = selectDevice(await findDevices(config, options.platform), options.device)
+  // Listed again later: the connection may change while this run waits.
+  const current = async () => selectDevice(await findDevices(config, platform), udid)
 
   options.output.write(`Waiting for ${name}...\n`)
   const queuedAt = Date.now()
   const lock = await DeviceLock.acquire(udid, options.queueTimeout, command)
   try {
     const queuedSeconds = seconds(queuedAt)
-    const state = await lockState(udid)
+    const listed = await current()
+    if (!listed.authorized) {
+      throw new FarmError(EXIT.device, `${name} has not allowed this Mac, or is offline. Unlock it and allow USB debugging.`)
+    }
+    const state = await lockState(listed)
     if (state === 'unreachable') {
       throw new FarmError(EXIT.device, `${name} is not reachable. Check that it is on, and connected by cable or on this Mac's Wi-Fi.`)
     }
     if (state === 'locked') {
       throw new FarmError(EXIT.device, `${name} is locked with a passcode, which automation cannot enter. Unlock it, or use a test phone without one.`)
     }
-    // Read the connection only now: the cable may have been plugged in or out while this run was
-    // waiting, and devicectl knows the connection only after it has reached the phone.
-    const device = selectDevice(await listDevices(config), udid)
-    check(device)
+    // Read the connection only now: devicectl knows it only after it has reached the phone.
+    const device = await current()
+    await check(device)
     options.output.write(`Using ${name} over ${device.connection === 'cable' ? 'cable' : 'Wi-Fi'}.\n`)
     const startedAt = Date.now()
     const run = await job(device, (pid) => lock.setTool(pid))
@@ -97,22 +106,53 @@ export async function run(options: RunOptions): Promise<Result> {
     if (!existsSync(flow)) throw new FarmError(EXIT.usage, `no test file at ${flow}`)
   }
   const app = await inspectApp(resolve(options.app), config)
+  if (options.platform && options.platform !== app.platform) {
+    throw new FarmError(EXIT.usage, `${options.app} is an ${app.platform} app, not ${options.platform}`)
+  }
   if (!(await tool.version())) throw new FarmError(EXIT.usage, `${tool.command} is not installed`)
 
-  const checkConsent = (device: Device) => {
-    if (device.connection === 'cable' || !tool.opensPortOverWifi || config.allowLanAgent) return
-    throw new FarmError(
-      EXIT.usage,
-      `without a cable, a run opens the test agent's port on ${device.name} to the Wi-Fi network. Connect a cable, or on a trusted network let the owner of this Mac set "allowLanAgent": true in ${configPath()}.`,
-    )
+  /** The network that a person allowed for this run only. */
+  let allowedOnce: string | undefined
+  const exposes = (device: Device) => device.connection !== 'cable' && tool.opensPortOverWifi.includes(device.platform)
+  const isAllowed = async () => {
+    const network = await currentNetwork()
+    return Boolean(network && (network.id === allowedOnce || isNetworkAllowed(loadConfig(), network)))
+  }
+
+  // Ask before queueing, so that an unanswered question does not hold the phone.
+  if (tool.opensPortOverWifi.includes(app.platform) && canAsk()) {
+    const find = async () => selectDevice(await findDevices(config, app.platform), options.device)
+    // devicectl knows the connection only after it has reached the phone.
+    await lockState(await find())
+    const device = await find()
+    const network = await currentNetwork()
+    if (network && exposes(device) && !(await isAllowed())) {
+      const answer = await askAboutWifi(
+        `Allow it for ${device.name} on ${describeNetwork(network)}? [o]nce, [a]lways on this network, [N]o:`,
+      )
+      if (answer === 'a' || answer === 'always') allowNetwork(network)
+      if (['o', 'once', 'a', 'always'].includes(answer)) allowedOnce = network.id
+    }
+  }
+
+  // Checked again with the phone reserved: the Mac may have changed networks while waiting.
+  const checkConsent = async (device: Device) => {
+    if (!exposes(device) || (await isAllowed())) return
+    const network = await currentNetwork()
+    const ask = network
+      ? `The owner of this Mac has not allowed it on ${describeNetwork(network)}. Connect a cable, or ask them and, only if they agree, run "farm wifi allow --network ${network.id}".`
+      : 'The network of this Mac cannot be identified (VPN or Ethernet?), so it cannot be allowed. Connect a cable.'
+    throw new FarmError(EXIT.usage, `without a cable, a run opens the test agent's port on ${device.name} to the Wi-Fi network. ${ask}`)
   }
 
   const id = `${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}`
   const reportDir = resolve(options.reports, id)
 
-  const outcome = await withDevice(options, `farm run ${options.flows.join(' ')}`, checkConsent, async (device, onStart) => {
+  const outcome = await withDevice({ ...options, platform: app.platform }, `farm run ${options.flows.join(' ')}`, checkConsent, async (device, onStart) => {
     mkdirSync(reportDir, { recursive: true })
-    await killOnDevice(device.udid, tool.deviceProcess)
+    await stopOnDevice(device, tool.deviceProcesses)
+    // iOS erases the data when the tool reinstalls the app; Android keeps it.
+    if (device.platform === 'android') await clearAndroidApp(device.address, app.bundleId)
     const { args, env } = tool.build({ device, app, flows: options.flows, env: options.env, reportDir })
     try {
       return await runTool(tool.command, args, {
@@ -122,7 +162,7 @@ export async function run(options: RunOptions): Promise<Result> {
         onStart,
       })
     } finally {
-      await killOnDevice(device.udid, tool.deviceProcess)
+      await stopOnDevice(device, tool.deviceProcesses)
     }
   })
   const hints = outcome.run.code === 0 ? [] : tool.diagnose(reportDir, outcome.run.tail)
@@ -139,10 +179,11 @@ export async function exec(options: ExecOptions): Promise<Result> {
   const outcome = await withDevice(options, `farm exec ${options.command.join(' ')}`, () => {}, (device, onStart) =>
     runTool(command, args, {
       env: {
-        DEVICE_FARM_UDID: device.udid,
+        DEVICE_FARM_UDID: device.address,
         DEVICE_FARM_NAME: device.name,
-        DEVICE_FARM_PLATFORM: 'ios',
+        DEVICE_FARM_PLATFORM: device.platform,
         DEVICE_FARM_CONNECTION: device.connection,
+        ...(device.platform === 'android' ? { ANDROID_SERIAL: device.address, ...adbEnv() } : {}),
       },
       timeoutMs: options.runTimeout * 1000,
       output: options.output,

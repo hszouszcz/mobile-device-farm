@@ -1,15 +1,32 @@
 {
-  "name": "device-farm",
+  "name": "mobile-device-farm",
   "version": "0.1.0",
-  "private": true,
-  "description": "Lets coding agents run end-to-end tests on real phones, one at a time.",
+  "description": "Lets coding agents run end-to-end tests on real iPhones and Android phones, one run at a time per phone.",
+  "keywords": [
+    "e2e",
+    "testing",
+    "ios",
+    "android",
+    "real-device",
+    "maestro",
+    "device-farm",
+    "ai-agents"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hszouszcz/mobile-device-farm.git"
+  },
+  "homepage": "https://github.com/hszouszcz/mobile-device-farm#readme",
+  "bugs": "https://github.com/hszouszcz/mobile-device-farm/issues",
   "type": "module",
   "bin": {
     "farm": "dist/src/cli.js"
   },
   "files": [
     "dist/src",
-    "docs"
+    "docs",
+    "skills"
   ],
   "engines": {
     "node": ">=20.12"
@@ -20,7 +37,8 @@
   "scripts": {
     "build": "tsc",
     "test": "tsc && node --test --test-timeout=30000 dist/test/*.test.js",
-    "prepare": "tsc"
+    "prepare": "tsc",
+    "prepublishOnly": "rm -rf dist && npm test"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",

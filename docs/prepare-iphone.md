@@ -44,9 +44,23 @@ Without a cable, the agent's port on the phone has to be open to the Wi-Fi netwo
 The agent can tap, type and take screenshots. It requires a random token for each run, but the
 token travels over plain HTTP.
 
-The farm therefore refuses to run over Wi-Fi until the owner of the Mac agrees, with
-`"allowLanAgent": true` in `~/.device-farm/config.json`. The consent applies to every network the
-Mac and the phone join, so use a trusted one, ideally a separate network for the farm.
+The farm therefore refuses to run over Wi-Fi until the owner of the Mac agrees, separately for
+each network:
+
+```bash
+farm wifi                      # the current network and whether it is allowed
+farm wifi allow --name home    # asks, then remembers this network
+farm wifi forbid               # forgets all of them
+```
+
+`farm run` in a terminal asks too, for one run or for this network. An agent has to ask you first
+and then records your answer with `farm wifi allow --network <id>`. The farm cannot check that you
+were asked, so this relies on the agent following its instructions.
+
+A network is known by the Mac's saved Wi-Fi profile, because macOS hides its name and the
+router's hardware address from command line programs. Allowed networks are listed in
+`~/.device-farm/config.json`. If the Mac is on Ethernet or a VPN, the network cannot be identified;
+use a cable to the phone then.
 
 Pair the phone by cable first. It must be on the same network as the Mac.
 
@@ -62,4 +76,4 @@ Pair the phone by cable first. It must be on the same network as the Mac.
 ## Not tried yet
 
 - A run on a phone without a passcode whose screen is off.
-- Several phones at once.
+- Several iPhones at once. One iPhone and one Android phone at once work.

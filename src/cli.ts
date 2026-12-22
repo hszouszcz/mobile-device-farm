@@ -1,22 +1,28 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util'
-import { loadConfig } from './config.js'
+import { allowNetwork, configPath, isNetworkAllowed, loadConfig, saveAllowedNetworks } from './config.js'
+import { askAboutWifi, canAsk, describeNetwork } from './consent.js'
 import { doctor } from './doctor.js'
 import { EXIT, FarmError } from './errors.js'
-import { listDevices } from './ios.js'
+import { findDevices, PLATFORMS, type Platform } from './device.js'
 import { isBusy, readHolder } from './lock.js'
+import { currentNetwork } from './network.js'
 import { exec, run, type Result } from './run.js'
 
 const USAGE = `Runs end-to-end tests on real phones, one run at a time per phone.
 
 Usage:
-  farm doctor  [--device <name|udid>]
-  farm devices
-  farm run     --app <App.app> [options] <test file>...
+  farm doctor  [--device <name|udid>] [--platform ios|android]
+  farm devices [--platform ios|android]
+  farm run     --app <App.app|app.apk> [options] <test file>...
   farm exec    [options] -- <command>...
+  farm wifi    [--json]
+  farm wifi    allow  [--network <id>] [--name <label>]
+  farm wifi    forbid [--network <id>]
 
 Options:
-  --device <name|udid>   required when several phones are paired
+  --device <name|udid>   required when several phones match
+  --platform <name>      only phones of this kind: ios or android
   --queue-timeout <s>    how long to wait for the phone (default 3600)
   --run-timeout <s>      how long the tests may take (default 1800)
   --json                 print the result as JSON; other output goes to stderr
@@ -27,8 +33,13 @@ Options of "run":
   --reports <dir>        where reports go (default .device-farm/reports)
 
 "run" reinstalls the app, which erases its data on the phone.
+Runs on an iPhone without a cable open the test agent's port to the network, which
+the owner of the Mac allows per Wi-Fi network. "wifi" shows the current
+one. "wifi allow" asks in a terminal; --network <id> gives an answer that was already
+given, e.g. to an agent. "wifi forbid" forgets all networks, or the one given.
 "exec" passes the phone to the command in DEVICE_FARM_UDID, DEVICE_FARM_NAME,
-DEVICE_FARM_PLATFORM and DEVICE_FARM_CONNECTION (cable, wifi).
+DEVICE_FARM_PLATFORM (ios, android) and DEVICE_FARM_CONNECTION (cable, wifi);
+for Android also in ANDROID_SERIAL, which adb reads.
 
 Exit codes: 2 bad request, 3 phone not usable, 75 phone still busy, 124 tests took
 too long, otherwise the exit code of the test tool. --json tells them apart.`
@@ -36,6 +47,12 @@ too long, otherwise the exit code of the test tool. --json tells them apart.`
 function parseSeconds(option: string, value: string): number {
   if (/^\d+$/.test(value)) return Number(value)
   throw new FarmError(EXIT.usage, `--${option} must be a whole number of seconds`)
+}
+
+function parsePlatform(value: string): Platform {
+  const platform = PLATFORMS.find((p) => p === value)
+  if (platform) return platform
+  throw new FarmError(EXIT.usage, `--platform must be one of: ${PLATFORMS.join(', ')}`)
 }
 
 function parseEnv(pairs: string[]): Record<string, string> {
@@ -59,6 +76,9 @@ function parse(args: string[]) {
         env: { type: 'string', multiple: true, default: [] },
         help: { type: 'boolean', short: 'h', default: false },
         json: { type: 'boolean', default: false },
+        name: { type: 'string' },
+        network: { type: 'string' },
+        platform: { type: 'string' },
         'queue-timeout': { type: 'string', default: '3600' },
         reports: { type: 'string', default: '.device-farm/reports' },
         'run-timeout': { type: 'string', default: '1800' },
@@ -68,6 +88,53 @@ function parse(args: string[]) {
   } catch (error) {
     throw new FarmError(EXIT.usage, (error as Error).message)
   }
+}
+
+async function wifi(
+  action: string | undefined,
+  { json, network: wanted, name }: { json: boolean; network?: string | undefined; name?: string | undefined },
+): Promise<number> {
+  const { allowedNetworks } = loadConfig()
+  const current = await currentNetwork()
+
+  if (action === undefined) {
+    const allowed = isNetworkAllowed(loadConfig(), current)
+    if (json) console.log(JSON.stringify({ current: current ?? null, allowed, allowedNetworks }, null, 2))
+    else {
+      console.log(current ? `This is ${describeNetwork(current)}: ${allowed ? 'allowed' : 'not allowed'}` : 'This network cannot be identified.')
+      for (const n of allowedNetworks) console.log(`Allowed: ${n.name ?? describeNetwork(n)}  ${n.id}  since ${n.since}`)
+    }
+    return 0
+  }
+
+  if (action === 'forbid') {
+    const kept = wanted ? allowedNetworks.filter((n) => n.id !== wanted) : []
+    saveAllowedNetworks(kept)
+    console.log(`Forgot ${allowedNetworks.length - kept.length} network(s) (${configPath()}).`)
+    return 0
+  }
+
+  if (action !== 'allow') throw new FarmError(EXIT.usage, 'use "farm wifi", "farm wifi allow" or "farm wifi forbid"')
+  if (!current) throw new FarmError(EXIT.usage, 'the network of this Mac cannot be identified (VPN or Ethernet?). Connect a cable.')
+  if (wanted && wanted !== current.id) {
+    throw new FarmError(EXIT.usage, `this Mac is now on ${describeNetwork(current)}, not on ${wanted}. Ask again.`)
+  }
+  if (!wanted) {
+    if (!canAsk()) {
+      throw new FarmError(
+        EXIT.usage,
+        `without a terminal, name the network that the owner of this Mac agreed to: --network ${current.id}`,
+      )
+    }
+    const answer = await askAboutWifi(`Allow it for every run on ${describeNetwork(current)}? [y/N]:`)
+    if (answer !== 'y' && answer !== 'yes') {
+      console.log('Nothing changed.')
+      return EXIT.usage
+    }
+  }
+  allowNetwork(current, name)
+  console.log(`Wi-Fi runs are allowed on ${describeNetwork(current)} (${configPath()}).`)
+  return 0
 }
 
 function printResult(result: Result, json: boolean): number {
@@ -93,6 +160,7 @@ async function main(argv: string[]): Promise<number> {
 
   const common = {
     ...(values.device ? { device: values.device } : {}),
+    ...(values.platform ? { platform: parsePlatform(values.platform) } : {}),
     queueTimeout: parseSeconds('queue-timeout', values['queue-timeout']),
     runTimeout: parseSeconds('run-timeout', values['run-timeout']),
     output: values.json ? process.stderr : process.stdout,
@@ -100,7 +168,7 @@ async function main(argv: string[]): Promise<number> {
 
   switch (command) {
     case 'doctor': {
-      const checks = await doctor(values.device)
+      const checks = await doctor(values.device, common.platform)
       if (values.json) console.log(JSON.stringify(checks, null, 2))
       else {
         for (const { status, message, fix } of checks) {
@@ -111,8 +179,11 @@ async function main(argv: string[]): Promise<number> {
       return checks.some((check) => check.status === 'problem') ? EXIT.device : 0
     }
     case 'devices': {
+      const found = await findDevices(loadConfig(), common.platform)
+      if (found.devices.length === 0 && found.errors[0]) throw found.errors[0]
+      for (const error of found.errors) console.error(`warning: ${error.message}`)
       const devices = await Promise.all(
-        (await listDevices(loadConfig())).map(async (device) => {
+        found.devices.map(async (device) => {
           const busy = await isBusy(device.udid)
           const usedBy = busy ? readHolder(device.udid) : undefined
           return { ...device, busy, ...(usedBy ? { usedBy } : {}) }
@@ -121,14 +192,16 @@ async function main(argv: string[]): Promise<number> {
       if (values.json) console.log(JSON.stringify(devices, null, 2))
       else {
         for (const d of devices) {
-          console.log(`${d.name}  ${d.model}, iOS ${d.osVersion}  ${d.connection}  ${d.busy ? 'busy' : 'free'}  ${d.udid}`)
+          const os = `${d.platform === 'ios' ? 'iOS' : 'Android'} ${d.osVersion}`
+          const state = d.authorized ? (d.busy ? 'busy' : 'free') : 'unauthorized'
+          console.log(`${d.name}  ${d.model}, ${os}  ${d.connection}  ${state}  ${d.udid}`)
           if (d.usedBy) console.log(`    ${d.usedBy.command} (${d.usedBy.cwd}, since ${d.usedBy.since})`)
         }
       }
       return 0
     }
     case 'run': {
-      if (!values.app) throw new FarmError(EXIT.usage, 'run needs --app <App.app>')
+      if (!values.app) throw new FarmError(EXIT.usage, 'run needs --app <App.app|app.apk>')
       const result = await run({
         ...common,
         app: values.app,
@@ -139,6 +212,8 @@ async function main(argv: string[]): Promise<number> {
       })
       return printResult(result, values.json)
     }
+    case 'wifi':
+      return wifi(rest[0], values)
     case 'exec':
       return printResult(await exec({ ...common, command: rest }), values.json)
     default:

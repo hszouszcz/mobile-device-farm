@@ -1,21 +1,28 @@
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { EXIT, FarmError } from './errors.js'
+import type { Network } from './network.js'
 
 export interface Config {
   /** Friendly names, by UDID. */
   devices: Record<string, { name?: string }>
   /** Bundle IDs that a run may reinstall, which erases their data. `*` matches anything. */
   allowedApps: string[]
-  /** The owner's consent to open a test agent's port on the phone to the Wi-Fi network. */
-  allowLanAgent: boolean
+  /** Where the owner consented to opening a test agent's port on the phone to the Wi-Fi network. */
+  allowedNetworks: AllowedNetwork[]
+}
+
+export interface AllowedNetwork extends Network {
+  /** What the owner calls this network. */
+  name?: string
+  since: string
 }
 
 const DEFAULTS: Config = {
   devices: {},
   allowedApps: ['*.dev', '*.debug', '*.staging', '*.test'],
-  allowLanAgent: false,
+  allowedNetworks: [],
 }
 
 /** Shared by every project on this Mac, so that all agents use the same queue. */
@@ -23,7 +30,7 @@ export const farmHome = () => process.env.DEVICE_FARM_HOME || join(homedir(), '.
 
 export const configPath = () => join(farmHome(), 'config.json')
 
-export function loadConfig(): Config {
+function readConfigFile(): Partial<Config> {
   let text: string
   try {
     text = readFileSync(configPath(), 'utf8')
@@ -32,12 +39,29 @@ export function loadConfig(): Config {
     text = '{}'
   }
   try {
-    const config: Config = { ...DEFAULTS, ...(JSON.parse(text) as Partial<Config>) }
-    if (process.env.DEVICE_FARM_ALLOW_LAN_AGENT === '1') config.allowLanAgent = true
-    return config
+    return JSON.parse(text) as Partial<Config>
   } catch {
     throw new FarmError(EXIT.usage, `${configPath()} is not valid JSON`)
   }
+}
+
+export function loadConfig(): Config {
+  return { ...DEFAULTS, ...readConfigFile() }
+}
+
+export const isNetworkAllowed = (config: Config, network: Network | undefined) =>
+  config.allowedNetworks.some((allowed) => allowed.id === network?.id)
+
+/** Stores the owner's answers and keeps the rest of the file. */
+export function saveAllowedNetworks(allowedNetworks: AllowedNetwork[]): void {
+  const config = { ...readConfigFile(), allowedNetworks }
+  mkdirSync(farmHome(), { recursive: true })
+  writeFileSync(configPath(), `${JSON.stringify(config, null, 2)}\n`)
+}
+
+export function allowNetwork(network: Network, name?: string): void {
+  const others = loadConfig().allowedNetworks.filter((allowed) => allowed.id !== network.id)
+  saveAllowedNetworks([...others, { ...network, ...(name ? { name } : {}), since: new Date().toISOString() }])
 }
 
 export function isAppAllowed(bundleId: string, patterns: string[]): boolean {

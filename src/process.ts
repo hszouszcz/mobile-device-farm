@@ -8,9 +8,9 @@ export interface Captured {
 }
 
 /** Runs a short command and returns its output. Never throws; a missing command gives code 127. */
-export function capture(command: string, args: string[], timeoutMs = 60_000): Promise<Captured> {
+export function capture(command: string, args: string[], input?: string, timeoutMs = 60_000): Promise<Captured> {
   return new Promise<Captured>((resolve) => {
-    execFile(
+    const child = execFile(
       command,
       args,
       { timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
@@ -19,6 +19,7 @@ export function capture(command: string, args: string[], timeoutMs = 60_000): Pr
         resolve({ code, stdout, stderr })
       },
     )
+    if (input !== undefined) child.stdin?.end(input)
     // Node throws at once, instead of calling back, when the system forbids running the command.
   }).catch((error: Error) => ({ code: 126, stdout: '', stderr: error.message }))
 }

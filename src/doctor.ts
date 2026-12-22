@@ -1,6 +1,7 @@
-import { loadConfig, type Config } from './config.js'
-import { FarmError } from './errors.js'
-import { listDevices, lockState, selectDevice, type Device } from './ios.js'
+import { findAapt } from './android.js'
+import { isNetworkAllowed, loadConfig, type Config } from './config.js'
+import { findDevices, lockState, selectDevice, type Device, type Platform } from './device.js'
+import { currentNetwork } from './network.js'
 import { capture } from './process.js'
 import { tools } from './tools/index.js'
 
@@ -11,35 +12,58 @@ export interface Check {
   fix?: string
 }
 
-/** Settings that cannot be read from the Mac. Each one stopped a real run. */
-const MANUAL: Check[] = [
-  {
-    status: 'manual',
-    message: "Xcode is signed in to an account of the app's team",
-    fix: 'Xcode > Settings > Accounts',
-  },
-  {
-    status: 'manual',
-    message: 'UI automation is allowed',
-    fix: 'phone: Settings > Developer > Enable UI Automation',
-  },
-  {
-    status: 'manual',
-    message: 'Apps cannot ask to track; the prompt would cover the app',
-    fix: 'phone: Settings > Privacy & Security > Tracking > turn off Allow Apps to Request to Track',
-  },
-  {
-    status: 'manual',
-    message: 'The phone does not lock itself',
-    fix: 'phone: Settings > Display & Brightness > Auto-Lock > Never',
-  },
-]
+/** Settings that cannot be read from the Mac. Each one stopped a real run or would stop one. */
+const MANUAL: Record<Platform, Check[]> = {
+  ios: [
+    {
+      status: 'manual',
+      message: "Xcode is signed in to an account of the app's team",
+      fix: 'Xcode > Settings > Accounts',
+    },
+    {
+      status: 'manual',
+      message: 'UI automation is allowed',
+      fix: 'phone: Settings > Developer > Enable UI Automation',
+    },
+    {
+      status: 'manual',
+      message: 'Apps cannot ask to track; the prompt would cover the app',
+      fix: 'phone: Settings > Privacy & Security > Tracking > turn off Allow Apps to Request to Track',
+    },
+    {
+      status: 'manual',
+      message: 'The phone does not lock itself',
+      fix: 'phone: Settings > Display & Brightness > Auto-Lock > Never',
+    },
+  ],
+  android: [
+    {
+      status: 'manual',
+      message: 'The phone accepts app installs over adb',
+      fix: 'phone: Developer options > Install via USB (only some makers, e.g. Xiaomi)',
+    },
+    {
+      status: 'manual',
+      message: 'The phone stays awake while charging',
+      fix: 'phone: Developer options > Stay awake',
+    },
+  ],
+}
 
 async function checkDevice(listed: Device, config: Config): Promise<Check[]> {
+  if (!listed.authorized) {
+    return [
+      {
+        status: 'problem',
+        message: `${listed.name} has not allowed this Mac, or is offline`,
+        fix: 'unlock the phone and allow USB debugging',
+      },
+    ]
+  }
   const checks: Check[] = []
-  const state = await lockState(listed.udid)
+  const state = await lockState(listed)
   // devicectl knows the connection only after it has reached the phone.
-  const device = selectDevice(await listDevices(config), listed.udid)
+  const device = selectDevice(await findDevices(config, listed.platform), listed.udid)
   if (state === 'unreachable') {
     return [
       {
@@ -58,6 +82,10 @@ async function checkDevice(listed: Device, config: Config): Promise<Check[]> {
           fix: 'unlock it; for unattended runs use a test phone without a passcode',
         },
   )
+  if (device.platform === 'android') {
+    checks.push({ status: 'ok', message: `Connected by ${device.connection === 'cable' ? 'cable' : 'Wi-Fi'}` })
+    return checks
+  }
   checks.push(
     device.developerMode
       ? { status: 'ok', message: 'Developer Mode is on' }
@@ -67,9 +95,10 @@ async function checkDevice(listed: Device, config: Config): Promise<Check[]> {
           fix: 'phone: Settings > Privacy & Security > Developer Mode',
         },
   )
+  const network = device.connection === 'cable' ? undefined : await currentNetwork()
   if (device.connection === 'cable') {
     checks.push({ status: 'ok', message: 'Connected by cable; the test agent stays closed to the network' })
-  } else if (config.allowLanAgent) {
+  } else if (isNetworkAllowed(config, network)) {
     checks.push({
       status: 'warning',
       message: "Connected over Wi-Fi; runs open the test agent's port to this network",
@@ -79,13 +108,15 @@ async function checkDevice(listed: Device, config: Config): Promise<Check[]> {
     checks.push({
       status: 'problem',
       message: "Connected over Wi-Fi, without consent to open the test agent's port",
-      fix: 'connect a cable, or see "Wi-Fi" in docs/prepare-iphone.md',
+      fix: network
+        ? `connect a cable, or ask the owner of this Mac and, only if they agree, run "farm wifi allow --network ${network.id}"`
+        : 'connect a cable: this network cannot be identified, so it cannot be allowed',
     })
   }
   return checks
 }
 
-export async function doctor(wanted?: string): Promise<Check[]> {
+export async function doctor(wanted?: string, platform?: Platform): Promise<Check[]> {
   const config = loadConfig()
   const checks: Check[] = []
 
@@ -104,20 +135,35 @@ export async function doctor(wanted?: string): Promise<Check[]> {
     }
   }
 
-  const identities = await capture('security', ['find-identity', '-v', '-p', 'codesigning'])
-  checks.push(
-    /[1-9]\d* valid identities found/.test(identities.stdout)
-      ? { status: 'ok', message: 'This Mac has a code signing certificate' }
-      : { status: 'problem', message: 'This Mac has no code signing certificate', fix: 'Xcode > Settings > Accounts' },
-  )
+  const found = await findDevices(config, platform)
+  const matching = wanted ? found.devices.filter((d) => [d.udid, d.address, d.name].includes(wanted)) : found.devices
+  // With no phone to look at, check the iPhone side of the Mac, as that needs the most setup.
+  const platforms = new Set<Platform>(matching.length ? matching.map((d) => d.platform) : [platform ?? 'ios'])
 
-  try {
-    const devices = await listDevices(config)
-    checks.push({ status: 'ok', message: 'devicectl works' })
-    checks.push(...(await checkDevice(selectDevice(devices, wanted), config)))
-  } catch (error) {
-    if (!(error instanceof FarmError)) throw error
-    checks.push({ status: 'problem', message: error.message })
+  if (platforms.has('ios')) {
+    const identities = await capture('security', ['find-identity', '-v', '-p', 'codesigning'])
+    checks.push(
+      /[1-9]\d* valid identities found/.test(identities.stdout)
+        ? { status: 'ok', message: 'This Mac has a code signing certificate' }
+        : { status: 'problem', message: 'This Mac has no code signing certificate', fix: 'Xcode > Settings > Accounts' },
+    )
   }
-  return [...checks, ...MANUAL]
+  if (platforms.has('android') && !findAapt()) {
+    checks.push({
+      status: 'problem',
+      message: 'aapt2 was not found, which "farm run" needs to read an APK',
+      fix: 'install the Android build tools or set ANDROID_HOME',
+    })
+  }
+
+  // A platform that cannot be asked is only a problem when there is no phone to use.
+  for (const error of found.errors) {
+    checks.push({ status: matching.length ? 'warning' : 'problem', message: error.message })
+  }
+  if (matching.length === 0 && found.errors.length === 0) {
+    checks.push({ status: 'problem', message: wanted ? `no paired device "${wanted}"` : 'no paired phone found' })
+  }
+  for (const device of matching) checks.push(...(await checkDevice(device, config)))
+
+  return [...checks, ...[...platforms].flatMap((p) => MANUAL[p])]
 }
