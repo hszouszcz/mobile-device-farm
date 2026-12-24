@@ -10,6 +10,7 @@ import { DeviceLock } from './lock.js'
 import { currentNetwork } from './network.js'
 import { runTool, type ToolRun } from './process.js'
 import { findTool } from './tools/index.js'
+import { isInUsbmux, USBMUX_FIX } from './usbmux.js'
 
 export interface CommonOptions {
   device?: string
@@ -111,6 +112,9 @@ export async function run(options: RunOptions): Promise<Result> {
   }
   if (!(await tool.version())) throw new FarmError(EXIT.usage, `${tool.command} is not installed`)
 
+  const isMissingInUsbmux = async (device: Device) =>
+    tool.needsUsbmux && device.platform === 'ios' && (await isInUsbmux(device.udid)) === false
+
   /** The network that a person allowed for this run only. */
   let allowedOnce: string | undefined
   const exposes = (device: Device) => device.connection !== 'cable' && tool.opensPortOverWifi.includes(device.platform)
@@ -126,7 +130,8 @@ export async function run(options: RunOptions): Promise<Result> {
     await lockState(await find())
     const device = await find()
     const network = await currentNetwork()
-    if (network && exposes(device) && !(await isAllowed())) {
+    // Without usbmux the run cannot start, so there is nothing to allow.
+    if (network && exposes(device) && !(await isAllowed()) && !(await isMissingInUsbmux(device))) {
       const answer = await askAboutWifi(
         `Allow it for ${device.name} on ${describeNetwork(network)}? [o]nce, [a]lways on this network, [N]o:`,
       )
@@ -136,7 +141,10 @@ export async function run(options: RunOptions): Promise<Result> {
   }
 
   // Checked again with the phone reserved: the Mac may have changed networks while waiting.
-  const checkConsent = async (device: Device) => {
+  const checkConnection = async (device: Device) => {
+    if (await isMissingInUsbmux(device)) {
+      throw new FarmError(EXIT.device, `macOS does not list ${device.name} in usbmux, which ${tool.name} needs. To fix it, ${USBMUX_FIX}.`)
+    }
     if (!exposes(device) || (await isAllowed())) return
     const network = await currentNetwork()
     const ask = network
@@ -148,7 +156,7 @@ export async function run(options: RunOptions): Promise<Result> {
   const id = `${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}`
   const reportDir = resolve(options.reports, id)
 
-  const outcome = await withDevice({ ...options, platform: app.platform }, `farm run ${options.flows.join(' ')}`, checkConsent, async (device, onStart) => {
+  const outcome = await withDevice({ ...options, platform: app.platform }, `farm run ${options.flows.join(' ')}`, checkConnection, async (device, onStart) => {
     mkdirSync(reportDir, { recursive: true })
     await stopOnDevice(device, tool.deviceProcesses)
     // iOS erases the data when the tool reinstalls the app; Android keeps it.

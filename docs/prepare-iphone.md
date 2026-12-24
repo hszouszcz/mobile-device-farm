@@ -62,7 +62,10 @@ router's hardware address from command line programs. Allowed networks are liste
 `~/.device-farm/config.json`. If the Mac is on Ethernet or a VPN, the network cannot be identified;
 use a cable to the phone then.
 
-Pair the phone by cable first. It must be on the same network as the Mac.
+Pair the phone by cable first. While it is connected, select it in Finder, turn on **Show this
+iPhone when on Wi-Fi** and click **Apply**. The test tool finds phones through `usbmux`, which may
+not list a phone on Wi-Fi otherwise; `farm doctor` checks this. The phone must be on the same network
+as the Mac.
 
 ## When something changes
 

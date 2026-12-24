@@ -1,5 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,6 +25,8 @@ export interface Phone {
   locked: boolean
   reachable: boolean
   developerMode: boolean
+  /** Whether usbmuxd lists the phone. */
+  usbmux: boolean
 }
 
 // Stands in for xcrun devicectl, with the JSON structure of Xcode 27.
@@ -140,6 +143,28 @@ export class FakeMac {
     this.script('security', `console.log('     1 valid identities found')`)
     writeFileSync(this.flow, '')
     this.setPhones(...(phones.length ? phones : [{}]))
+    this.serveUsbmux()
+  }
+
+  /** Stands in for usbmuxd, which on some macOS versions leaves out the dash in the UDID. */
+  private serveUsbmux() {
+    const server = createServer((socket) => {
+      socket.on('error', () => {})
+      socket.once('data', () => {
+        const phones: Phone[] = JSON.parse(readFileSync(join(this.root, 'phones.json'), 'utf8'))
+        const devices = phones
+          .filter((p) => p.usbmux)
+          .map((p) => `<dict><key>SerialNumber</key>\n<string>${p.udid.replace('-', '')}</string></dict>`)
+        const reply = Buffer.from(`<plist><dict><key>DeviceList</key>\n<array>${devices.join('')}</array></dict></plist>`)
+        const header = Buffer.alloc(16)
+        header.writeUInt32LE(16 + reply.length, 0)
+        // In two parts, as a real socket may deliver it.
+        socket.write(Buffer.concat([header, reply.subarray(0, 10)]))
+        setTimeout(() => socket.write(reply.subarray(10)), 20)
+      })
+    })
+    server.listen(join(this.root, 'usbmuxd'))
+    server.unref()
   }
 
   private script(name: string, source: string) {
@@ -150,7 +175,7 @@ export class FakeMac {
 
   setPhones(...phones: Partial<Phone>[]) {
     const defaults: Phone = {
-      udid: UDID, name: 'Test phone', transport: 'wired', locked: false, reachable: true, developerMode: true,
+      udid: UDID, name: 'Test phone', transport: 'wired', locked: false, reachable: true, developerMode: true, usbmux: true,
     }
     writeFileSync(join(this.root, 'phones.json'), JSON.stringify(phones.map((p) => ({ ...defaults, ...p }))))
   }
@@ -204,6 +229,7 @@ export class FakeMac {
         PATH: `${join(this.root, 'bin')}:/usr/bin:/bin`,
         TMPDIR: tmpdir(),
         DEVICE_FARM_HOME: join(this.root, 'home'),
+        DEVICE_FARM_USBMUXD: join(this.root, 'usbmuxd'),
         ...env,
       },
     })
@@ -224,7 +250,12 @@ export class FakeMac {
     const command = [process.execPath, CLI, ...args].map(quote).join(' ')
     const child = spawn('/bin/sh', ['-c', `{ sleep 2; echo ${quote(answer)}; sleep 4; } | /usr/bin/script -q /dev/null ${command}`], {
       cwd: this.root,
-      env: { PATH: `${join(this.root, 'bin')}:/usr/bin:/bin`, TMPDIR: tmpdir(), DEVICE_FARM_HOME: join(this.root, 'home') },
+      env: {
+        PATH: `${join(this.root, 'bin')}:/usr/bin:/bin`,
+        TMPDIR: tmpdir(),
+        DEVICE_FARM_HOME: join(this.root, 'home'),
+        DEVICE_FARM_USBMUXD: join(this.root, 'usbmuxd'),
+      },
     })
     let stdout = ''
     let stderr = ''

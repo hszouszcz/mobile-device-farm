@@ -4,6 +4,7 @@ import { findDevices, lockState, selectDevice, type Device, type Platform } from
 import { currentNetwork } from './network.js'
 import { capture } from './process.js'
 import { tools } from './tools/index.js'
+import { isInUsbmux, USBMUX_FIX } from './usbmux.js'
 
 export interface Check {
   /** `manual`: the farm cannot read this, so a person has to check it. */
@@ -95,6 +96,25 @@ async function checkDevice(listed: Device, config: Config): Promise<Check[]> {
           fix: 'phone: Settings > Privacy & Security > Developer Mode',
         },
   )
+  const needing = tools.filter((tool) => tool.needsUsbmux).map((tool) => tool.name)
+  if (needing.length) {
+    const listed = await isInUsbmux(device.udid)
+    checks.push(
+      listed
+        ? { status: 'ok', message: 'macOS lists the phone in usbmux' }
+        : listed === false
+          ? {
+              status: 'problem',
+              message: `macOS does not list the phone in usbmux, which ${needing.join(', ')} needs`,
+              fix: USBMUX_FIX,
+            }
+          : {
+              status: 'warning',
+              message: 'usbmux did not answer, so the farm cannot tell whether it lists the phone',
+              fix: 'if an agent runs this in a command sandbox, run it outside the sandbox',
+            },
+    )
+  }
   const network = device.connection === 'cable' ? undefined : await currentNetwork()
   if (device.connection === 'cable') {
     checks.push({ status: 'ok', message: 'Connected by cable; the test agent stays closed to the network' })
