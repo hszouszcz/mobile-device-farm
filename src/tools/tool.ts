@@ -19,6 +19,8 @@ export interface Tool {
   version(): Promise<string | undefined>
   /** Where the tool opens a port on the phone to the network when there is no cable. */
   opensPortOverWifi: Platform[]
+  /** Whether the tool finds iPhones through usbmuxd, which may not list a phone on Wi-Fi. */
+  needsUsbmux: boolean
   build(request: ToolRequest): { args: string[]; env: Record<string, string> }
   /** Explains a failure in terms of what a person can fix. Empty when nothing is recognized. */
   diagnose(reportDir: string, output: string): string[]

@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { adbEnv } from '../android.js'
 import { capture } from '../process.js'
+import { USBMUX_FIX } from '../usbmux.js'
 import type { Tool } from './tool.js'
 
 interface Node {
@@ -28,6 +29,7 @@ const KNOWN_FAILURES: [RegExp, string][] = [
     /xcodebuild printed nothing for/i,
     'The agent may have started but could not be reached. Check the cable, or that the phone and this Mac are on the same Wi-Fi.',
   ],
+  [/not found over usbmux/i, `macOS does not list the phone in usbmux. To fix it, ${USBMUX_FIX}.`],
   [/Developer Mode off/i, 'Turn on Settings > Privacy & Security > Developer Mode on the phone.'],
   [/iPhone is locked/i, 'Unlock the phone.'],
   [
@@ -105,6 +107,7 @@ export const maestroRunner: Tool = {
   testedVersion: '1.1.31',
   // The Android agent listens only on the phone's loopback and is reached through adb.
   opensPortOverWifi: ['ios'],
+  needsUsbmux: true,
   deviceProcesses: {
     ios: ['DevicelabIOSAgentUITests-Runner'],
     android: ['dev.devicelab.driver.android.test', 'dev.devicelab.driver.android'],

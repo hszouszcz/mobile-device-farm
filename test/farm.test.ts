@@ -58,6 +58,20 @@ describe('run', { concurrency: true }, () => {
     }
   })
 
+  it('does not start on a phone that usbmux does not list', async () => {
+    const mac = new FakeMac({ transport: 'localNetwork', usbmux: false })
+    mac.allow()
+    const { code, stderr } = await mac.run().done
+    assert.equal(code, 3)
+    assert.match(stderr, /usbmux.*connect a cable/)
+    assert.deepEqual(mac.runs(), [])
+  })
+
+  it('starts when usbmux cannot be asked', async () => {
+    const mac = new FakeMac()
+    assert.equal((await mac.run([], { DEVICE_FARM_USBMUXD: join(mac.root, 'missing') }).done).code, 0)
+  })
+
   it('ends the test agent on the phone before and after a run, and nothing else', async () => {
     const mac = new FakeMac()
     await mac.run().done
@@ -340,6 +354,18 @@ describe('doctor', () => {
     const statuses = JSON.parse(stdout).map((check: { status: string }) => check.status)
     assert.ok(statuses.includes('manual'))
     assert.ok(!statuses.includes('problem'))
+  })
+
+  it('reports a phone that usbmux does not list, and only warns when it cannot ask', async () => {
+    const usbmux = async (mac: FakeMac, env?: Record<string, string>) => {
+      const { code, stdout } = await mac.farm(['doctor', '--json'], env)
+      const checks: { status: string; message: string }[] = JSON.parse(stdout)
+      return [code, checks.find((check) => check.message.includes('usbmux'))?.status]
+    }
+    assert.deepEqual(await usbmux(new FakeMac({ usbmux: false })), [3, 'problem'])
+    const mac = new FakeMac()
+    assert.deepEqual(await usbmux(mac), [0, 'ok'])
+    assert.deepEqual(await usbmux(mac, { DEVICE_FARM_USBMUXD: join(mac.root, 'missing') }), [0, 'warning'])
   })
 
   it('reports every problem of the phone with a fix', async () => {
